@@ -30,6 +30,18 @@ export const reviewSchema = z.object({
   comment: z.string().min(10).max(500)
 });
 
+export const authCredentialsSchema = z.object({
+  name: z.string().min(2).max(60).optional(),
+  email: z.string().email().transform((value) => value.trim().toLowerCase()),
+  password: z.string().min(6).max(100)
+});
+
+export const registerSchema = z.object({
+  name: z.string().min(2).max(60),
+  email: z.string().email().transform((value) => value.trim().toLowerCase()),
+  password: z.string().min(6).max(100)
+});
+
 export const checkoutSchema = z.object({
   items: z.array(
     z.object({

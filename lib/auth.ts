@@ -1,12 +1,15 @@
 import type { DefaultSession, NextAuthOptions } from "next-auth";
 import { getServerSession } from "next-auth";
 import { MongoDBAdapter } from "@next-auth/mongodb-adapter";
+import CredentialsProvider from "next-auth/providers/credentials";
 import EmailProvider from "next-auth/providers/email";
 import GoogleProvider from "next-auth/providers/google";
+import bcrypt from "bcryptjs";
 import clientPromise from "@/lib/mongodb";
 import { connectToDatabase } from "@/database/mongoose";
 import { SellerProfile, User } from "@/models";
 import { env } from "@/lib/env";
+import { authCredentialsSchema } from "@/lib/validations";
 import type { SessionUser, UserRole } from "@/types";
 
 declare module "next-auth" {
@@ -32,15 +35,17 @@ async function syncUser({
   name?: string | null;
   image?: string | null;
 }) {
-  if (!email || !name) {
+  if (!email) {
     return null;
   }
+
+  const fallbackName = name?.trim() || email.split("@")[0];
 
   await connectToDatabase();
   const existing = await User.findOne({ email }).populate("sellerProfile");
 
   if (existing) {
-    existing.name = name;
+    existing.name = existing.name || fallbackName;
     existing.image = image ?? existing.image;
     await existing.save();
     return existing;
@@ -48,7 +53,7 @@ async function syncUser({
 
   const created = await User.create({
     email,
-    name,
+    name: fallbackName,
     image,
     roles: ["buyer"]
   });
@@ -70,12 +75,50 @@ export const authOptions: NextAuthOptions = {
           })
         ]
       : []),
+    CredentialsProvider({
+      id: "credentials",
+      name: "Credentials",
+      credentials: {
+        email: { label: "Email", type: "email" },
+        password: { label: "Password", type: "password" }
+      },
+      async authorize(credentials) {
+        const parsed = authCredentialsSchema.safeParse(credentials);
+
+        if (!parsed.success) {
+          return null;
+        }
+
+        await connectToDatabase();
+        const user = await User.findOne({ email: parsed.data.email });
+
+        if (!user?.passwordHash) {
+          return null;
+        }
+
+        const valid = await bcrypt.compare(parsed.data.password, user.passwordHash);
+
+        if (!valid) {
+          return null;
+        }
+
+        return {
+          id: user._id.toString(),
+          email: user.email,
+          name: user.name,
+          image: user.image
+        };
+      }
+    }),
     ...(env.EMAIL_SERVER_HOST &&
     env.EMAIL_SERVER_USER &&
     env.EMAIL_SERVER_PASSWORD &&
     env.EMAIL_FROM
       ? [
           EmailProvider({
+            normalizeIdentifier(identifier) {
+              return identifier.trim().toLowerCase();
+            },
             server: {
               host: env.EMAIL_SERVER_HOST,
               port: Number(env.EMAIL_SERVER_PORT ?? 587),
@@ -93,7 +136,15 @@ export const authOptions: NextAuthOptions = {
     signIn: "/login"
   },
   callbacks: {
-    async signIn({ user }) {
+    async signIn({ user, email, account }) {
+      if (email?.verificationRequest) {
+        return true;
+      }
+
+      if (account?.provider === "credentials") {
+        return true;
+      }
+
       const synced = await syncUser(user);
       return Boolean(synced);
     },
